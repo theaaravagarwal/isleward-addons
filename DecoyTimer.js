@@ -4,23 +4,31 @@
 // @match       https://play.isleward.com/*
 // @match       https://ptr.isleward.com/*
 // @grant       none
-// @version     1.0
+// @version     1.1
 // @author      Siege
 // @description Decoy Timer Queue
 // ==/UserScript==
 
-let ticksPerSecond = 17/7; // ticks per second
+/*
+Addon metadata:
+- Name: Decoy Timer
+- Purpose: Show active decoy durations in a draggable queue overlay.
+- Assumptions: Inventory includes Nyxaliss' Nock with castSpell duration roll.
+- Customization points: queue appearance, ticks conversion, and refresh interval.
+*/
+
+const TICKS_PER_SECOND = 17 / 7;
+const TIMER_UPDATE_MS = 50;
+const STORAGE_KEY = 'decoyTimerPosition';
+
 let ticks;
 let decoyTimers = {};
 let timerUpdateInterval;
 let hasNock = false;
 
 function defer(method) {
-    if (window.jQuery) {
-        method();
-    } else {
-        setTimeout(() => defer(method), 50);
-    }
+    if (window.jQuery) method();
+    else setTimeout(() => defer(method), 50);
 }
 
 defer(() => {
@@ -30,27 +38,36 @@ defer(() => {
             events.on('onGetObject', this.onGetObject.bind(this));
             this.createQueueDisplay();
         },
+
         onGetItems: function (inv) {
             if (!inv) return;
+
             hasNock = false;
-            for (let item in inv) {
-                if (inv[item].name === "Nyxaliss' Nock") {
-                    ticks = inv[item].effects[0].rolls.castSpell.duration;
-                    hasNock = true;
-                }
+            ticks = undefined;
+
+            for (const itemKey in inv) {
+                const item = inv[itemKey];
+                if (item?.name !== "Nyxaliss' Nock") continue;
+
+                ticks = item.effects?.[0]?.rolls?.castSpell?.duration;
+                hasNock = Number.isFinite(ticks);
             }
+
             this.toggleQueueDisplay();
         },
+
         onGetObject: function (obj) {
-            if (!obj) return;
-            if (obj.name === "Decoy") {
-                this.startDecoyTimer(obj);
-            }
+            if (!obj || obj.name !== 'Decoy' || !hasNock) return;
+            this.startDecoyTimer(obj);
         },
+
         startDecoyTimer: function (decoyObj) {
-            let seconds = ticks / ticksPerSecond || 0;
-            let decoyEndTime = Date.now() + (seconds * 1000);
-            let decoyId = decoyObj.id || `decoy-${Date.now() + Math.random()}`;
+            const seconds = ticks ? ticks / TICKS_PER_SECOND : 0;
+            if (seconds <= 0) return;
+
+            const decoyEndTime = Date.now() + seconds * 1000;
+            const decoyId = decoyObj.id || `decoy-${Date.now() + Math.random()}`;
+
             if (!decoyTimers[decoyId]) {
                 decoyTimers[decoyId] = {
                     name: `Decoy (${decoyId})`,
@@ -58,28 +75,34 @@ defer(() => {
                     seconds
                 };
             }
+
             this.updateQueueDisplay();
+
             if (!timerUpdateInterval) {
-                timerUpdateInterval = setInterval(() => this.updateTimers(), 50);
+                timerUpdateInterval = setInterval(() => this.updateTimers(), TIMER_UPDATE_MS);
             }
         },
+
         updateTimers: function () {
-            let currentTime = Date.now();
-            for (let [decoyId, timer] of Object.entries(decoyTimers)) {
-                if (timer.endTime <= currentTime) {
-                    delete decoyTimers[decoyId];
-                }
+            const currentTime = Date.now();
+
+            for (const [decoyId, timer] of Object.entries(decoyTimers)) {
+                if (timer.endTime <= currentTime) delete decoyTimers[decoyId];
             }
+
             this.updateQueueDisplay();
+
             if (Object.keys(decoyTimers).length === 0) {
                 clearInterval(timerUpdateInterval);
                 timerUpdateInterval = null;
             }
         },
+
         createQueueDisplay: function () {
             this.queueContainer = document.createElement('div');
             this.queueContainer.id = 'decoy-timer-queue';
-            let savedPosition = JSON.parse(localStorage.getItem('decoyTimerPosition'));
+            const savedPosition = JSON.parse(localStorage.getItem(STORAGE_KEY));
+
             Object.assign(this.queueContainer.style, {
                 position: 'fixed',
                 top: savedPosition?.top || '15px',
@@ -93,10 +116,11 @@ defer(() => {
                 fontFamily: 'inherit',
                 boxSizing: 'border-box',
                 cursor: 'move',
-                display: 'none',
+                display: 'none'
             });
+
             const header = document.createElement('div');
-            header.innerHTML = "<strong>Decoy Timer</strong>";
+            header.innerHTML = '<strong>Decoy Timer</strong>';
             Object.assign(header.style, {
                 backgroundColor: '#2c2f3a',
                 color: 'rgb(180, 180, 180)',
@@ -104,19 +128,23 @@ defer(() => {
                 fontWeight: 'bold',
                 textAlign: 'center',
                 borderBottom: '1px solid #404040',
-                padding: '5px 0',
+                padding: '5px 0'
             });
             this.queueContainer.appendChild(header);
+
             this.contentArea = document.createElement('div');
             this.contentArea.style.padding = '10px';
             this.queueContainer.appendChild(this.contentArea);
+
             document.body.appendChild(this.queueContainer);
             this.makeDraggable(this.queueContainer);
         },
 
         makeDraggable: function (element) {
             let isDragging = false;
-            let offsetX = 0, offsetY = 0;
+            let offsetX = 0;
+            let offsetY = 0;
+
             const onMouseDown = (e) => {
                 isDragging = true;
                 offsetX = e.clientX - element.getBoundingClientRect().left;
@@ -126,50 +154,49 @@ defer(() => {
                 document.addEventListener('mousemove', onMouseMove);
                 document.addEventListener('mouseup', onMouseUp);
             };
+
             const onMouseMove = (e) => {
-                if (isDragging) {
-                    let left = e.clientX - offsetX;
-                    let top = e.clientY - offsetY;
-                    element.style.left = `${left}px`;
-                    element.style.top = `${top}px`;
-                    localStorage.setItem(
-                        'decoyTimerPosition',
-                        JSON.stringify({ top: `${top}px`, left: `${left}px` })
-                    );
-                }
+                if (!isDragging) return;
+
+                const left = e.clientX - offsetX;
+                const top = e.clientY - offsetY;
+                element.style.left = `${left}px`;
+                element.style.top = `${top}px`;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify({ top: `${top}px`, left: `${left}px` }));
             };
+
             const onMouseUp = () => {
-                if (isDragging) {
-                    isDragging = false;
-                    element.style.cursor = 'move';
-                    document.removeEventListener('mousemove', onMouseMove);
-                    document.removeEventListener('mouseup', onMouseUp);
-                }
+                if (!isDragging) return;
+
+                isDragging = false;
+                element.style.cursor = 'move';
+                document.removeEventListener('mousemove', onMouseMove);
+                document.removeEventListener('mouseup', onMouseUp);
             };
 
             element.addEventListener('mousedown', onMouseDown);
         },
+
         toggleQueueDisplay: function () {
-            if (hasNock) {
-                this.queueContainer.style.display = 'block';
-            } else {
-                this.queueContainer.style.display = 'none';
-            }
+            this.queueContainer.style.display = hasNock ? 'block' : 'none';
         },
+
         updateQueueDisplay: function () {
-            this.contentArea.innerHTML = "";
+            this.contentArea.innerHTML = '';
+
             Object.entries(decoyTimers).forEach(([decoyId, timer]) => {
-                let remainingTime = Math.max(0, timer.endTime - Date.now());
-                let remainingSeconds = remainingTime / 1000;
-                let timerElement = document.createElement("div");
-                timerElement.innerText = `${timer.name}: ${this.formatTime(remainingSeconds)}`;
+                const remainingTime = Math.max(0, timer.endTime - Date.now());
+                const remainingSeconds = remainingTime / 1000;
+                const timerElement = document.createElement('div');
+                timerElement.innerText = `${timer.name || decoyId}: ${this.formatTime(remainingSeconds)}`;
                 timerElement.style.marginBottom = '5px';
                 this.contentArea.appendChild(timerElement);
             });
         },
+
         formatTime: function (seconds) {
-            let wholeSeconds = Math.floor(seconds);
-            let milliseconds = Math.floor((seconds - wholeSeconds) * 1000);
+            const wholeSeconds = Math.floor(seconds);
+            const milliseconds = Math.floor((seconds - wholeSeconds) * 1000);
             return `${wholeSeconds}:${milliseconds.toString().padStart(3, '0')}`;
         }
     });
